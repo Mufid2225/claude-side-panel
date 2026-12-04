@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-marketplace.json",
+  "name": "session-side-panel-local",
+  "description": "Personal Claude Code session side-panel plugin",
+  "owner": {
+    "name": "Mufid2225"
+  },
+  "plugins": [
+    {
+      "name": "session-side-panel",
+      "source": "./",
+      "description": "Shows session token usage, MCP tools, agents, and workspace context in a side pane.",
+      "category": "productivity",
+      "license": "MIT"
+    }
+  ]
+}

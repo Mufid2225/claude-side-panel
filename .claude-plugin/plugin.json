@@ -1,0 +1,12 @@
+{
+  "name": "session-side-panel",
+  "version": "0.1.0",
+  "description": "A Claude Code side pane showing session usage, MCP tools, agents, and workspace context.",
+  "types": "./types/index.d.ts",
+  "author": {
+    "name": "Mufid2225"
+  },
+  "license": "MIT",
+  "homepage": "https://github.com/Mufid2225/claude-side-panel",
+  "repository": "https://github.com/Mufid2225/claude-side-panel"
+}

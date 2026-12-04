@@ -8,6 +8,10 @@ const stats = atom({ plugin: 'session-side-panel', key: 'stats' } as const, {} a
   shape: 'stats-1',
 })
 
+const MAX_MCP_WIDE = 12
+const MAX_MCP_NARROW = 8
+const MAX_AGENTS = 4
+
 function formatTokens(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`
   if (n >= 1_000) return `${Math.round(n / 1_000)}k`
@@ -21,10 +25,23 @@ function formatDuration(ms: number): string {
   return `${Math.floor(ms / 1000)}s`
 }
 
-/** `mcp__firecrawl__firecrawl_scrape` → `firecrawl`; built-in tools aren't MCP servers. */
+/** Cuts to `max` cells by code point, marking it with an ellipsis. */
+function clip(text: string, max: number): string {
+  if (max <= 0) return ''
+  const chars = [...text]
+  return chars.length <= max ? text : `${chars.slice(0, Math.max(1, max - 1)).join('')}…`
+}
+
+/** `mcp__my_server__get_issue` → `my_server`; server names take underscores, tool names rarely do. */
 function mcpServerOf(name: string): string | undefined {
-  const match = /^mcp__([^_]+)__/.exec(name)
-  return match?.[1]
+  if (!name.startsWith('mcp__')) return undefined
+  const end = name.lastIndexOf('__')
+  return end > 5 ? name.slice(5, end) : undefined
+}
+
+/** A failed call must not take the pane down with it. */
+function settle<T>(promise: Promise<T>, empty: T): Promise<T> {
+  return promise.catch(() => empty)
 }
 
 export const register: Register = on => {
@@ -51,29 +68,36 @@ export const register: Register = on => {
     if (e.agentId !== undefined) return next(e)
     const ran = await next(e)
 
-    if (e.usage) {
-      await update($, stats, s => ({
-        ...s,
-        inputTokens: (s.inputTokens ?? 0) + e.usage!.input_tokens,
-        outputTokens: (s.outputTokens ?? 0) + e.usage!.output_tokens,
-        cacheReadTokens: (s.cacheReadTokens ?? 0) + e.usage!.cache_read_input_tokens,
-        lastModel: e.usage!.model,
-      }))
+    try {
+      const usage = e.usage
+      if (usage) {
+        await update($, stats, s => ({
+          ...s,
+          inputTokens: (s.inputTokens ?? 0) + usage.input_tokens,
+          outputTokens: (s.outputTokens ?? 0) + usage.output_tokens,
+          cacheReadTokens: (s.cacheReadTokens ?? 0) + usage.cache_read_input_tokens,
+          cacheCreationTokens: (s.cacheCreationTokens ?? 0) + usage.cache_creation_input_tokens,
+          lastModel: usage.model,
+        }))
+      }
+      await update($, stats, s => ({ ...s, turns: (s.turns ?? 0) + 1, lastDurationMs: e.durationMs }))
+    } catch {
+      // A denied or failed state write costs the counts, never the turn.
     }
-    await update($, stats, s => ({ ...s, turns: (s.turns ?? 0) + 1, lastDurationMs: e.durationMs }))
     return ran
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const { Box, Text } = $.ui.resolve(e)
     const body = e.props.bodyColumns
-    const [saved, tools, agents, cwd, repo, sessions] = await Promise.all([
-      read($, stats),
-      $.tool.list(),
-      $.agent.list(),
-      $.session.cwd(),
-      $.session.repo(),
-      $.session.id(),
+    const inner = Math.max(8, body - 2)
+    const [saved, tools, agents, cwd, repo, sessionId] = await Promise.all([
+      settle(read($, stats), {} as SessionStats),
+      settle($.tool.list(), []),
+      settle($.agent.list(), []),
+      settle($.session.cwd(), ''),
+      settle($.session.repo(), null),
+      settle($.session.id(), ''),
     ])
 
     const servers = [...new Set(tools.map(t => mcpServerOf(t.name)).filter(Boolean))] as string[]
@@ -81,29 +105,37 @@ export const register: Register = on => {
     const inTokens = saved.inputTokens ?? 0
     const outTokens = saved.outputTokens ?? 0
     const cacheTokens = saved.cacheReadTokens ?? 0
-    const totalIn = inTokens + cacheTokens
-    const cacheHit = totalIn > 0 ? Math.round((cacheTokens / totalIn) * 100) : undefined
+    const cacheWritten = saved.cacheCreationTokens ?? 0
+    // Every prompt token is uncached input, cache writes, or cache reads.
+    const promptTokens = inTokens + cacheWritten + cacheTokens
+    const cacheHit = promptTokens > 0 ? Math.round((cacheTokens / promptTokens) * 100) : undefined
+    const shownServers = servers.slice(0, body > 40 ? MAX_MCP_WIDE : MAX_MCP_NARROW)
+    const shownAgents = agents.slice(0, MAX_AGENTS)
 
     const INK = '#c0caf5'
     const HEAD = '#7aa2f7'
     const LABEL = '#565f89'
     const GOOD = '#9ece6a'
-    const head = (text: string) => <Text bold color={HEAD}>{text}</Text>
-    const dim = (text: string) => <Text dimColor color={LABEL}>{text}</Text>
-    const row = (label: string, value: string) => (
-      <Box flexDirection="row" justifyContent="space-between">
-        <Text color={LABEL}>{label}</Text>
-        <Text color={INK}>{value}</Text>
-      </Box>
-    )
+    const head = (text: string) => <Text bold color={HEAD}>{clip(text, inner)}</Text>
+    const dim = (text: string) => <Text dimColor color={LABEL}>{clip(text, inner)}</Text>
+    const row = (label: string, value: string) => {
+      const l = clip(label, inner)
+      const v = clip(value, Math.max(1, inner - l.length - 1))
+      return (
+        <Box flexDirection="row" justifyContent="space-between">
+          <Text color={LABEL}>{l}</Text>
+          <Text color={INK}>{v}</Text>
+        </Box>
+      )
+    }
 
     return (
       <Box flexDirection="column" paddingX={1} width={body} minHeight={e.props.scroll.bodyRows} overflow="hidden" backgroundColor="#1a1b26">
         {head('Session')}
         {row('turns', String(saved.turns ?? 0))}
-        {row('id', sessions.slice(-8))}
-        {row('last turn', saved.lastDurationMs ? formatDuration(saved.lastDurationMs) : '-')}
-        {row('model', saved.lastModel ?? '-')}
+        {row('id', sessionId.slice(-8) || '-')}
+        {row('last turn', saved.lastDurationMs != null ? formatDuration(saved.lastDurationMs) : '-')}
+        {row('model', saved.lastModel || '-')}
         {dim('')}
         {head('Tokens this session')}
         {row('in', formatTokens(inTokens))}
@@ -113,21 +145,21 @@ export const register: Register = on => {
         {dim('')}
         {head(`MCP servers (${servers.length})`)}
         {servers.length === 0 && dim('none connected')}
-        {servers.slice(0, body > 40 ? 12 : 8).map(server => (
-          <Text key={server} color={GOOD}>• {server}</Text>
+        {shownServers.map(server => (
+          <Text key={server} color={GOOD}>{clip(`• ${server}`, inner)}</Text>
         ))}
-        {servers.length > 12 && dim(`+${servers.length - 12} more`)}
+        {servers.length > shownServers.length && dim(`+${servers.length - shownServers.length} more`)}
         {row('built-in tools', String(builtins))}
         {dim('')}
         {head(`Agents (${agents.length})`)}
         {agents.length === 0 && dim('none this session')}
-        {agents.slice(0, 4).map(agent => (
-          <Text key={agent.id} color={INK}>{agent.description ? `${agent.description}` : agent.id}</Text>
+        {shownAgents.map(agent => (
+          <Text key={agent.id} color={INK}>{clip(agent.description || agent.id, inner)}</Text>
         ))}
         {dim('')}
         {head('Workspace')}
-        {row('cwd', cwd.replace(/\\/g, '/').split('/').pop() ?? cwd)}
-        {row('repo', repo ? (repo.name ?? repo.root.replace(/\\/g, '/').split('/').pop() ?? '-') : 'not a repo')}
+        {row('cwd', cwd.replace(/\\/g, '/').split('/').filter(Boolean).pop() || '-')}
+        {row('repo', repo ? (repo.name || repo.root.replace(/\\/g, '/').split('/').filter(Boolean).pop() || '-') : 'not a repo')}
         {dim('')}
         <Box flexGrow={1} />
         {dim('ctrl+x x closes • /sidepanel reopens')}

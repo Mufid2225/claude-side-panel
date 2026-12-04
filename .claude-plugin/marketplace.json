@@ -1,7 +1,7 @@
 {
   "$schema": "https://json.schemastore.org/claude-code-marketplace.json",
-  "name": "session-side-panel-local",
-  "description": "Personal Claude Code session side-panel plugin",
+  "name": "claude-side-panel",
+  "description": "Claude Code session side-panel plugin",
   "owner": {
     "name": "Mufid2225"
   },

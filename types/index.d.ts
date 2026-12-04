@@ -5,6 +5,7 @@ export type SessionStats = {
   inputTokens?: number
   outputTokens?: number
   cacheReadTokens?: number
+  cacheCreationTokens?: number
 }
 
 declare module 'claude-code' {
